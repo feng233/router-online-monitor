@@ -330,17 +330,23 @@ BASE_URL=http://127.0.0.1:8787 node tests/ui_smoke.mjs
 
 ## GitHub 开源
 
+项目地址：**<https://github.com/feng233/router-online-monitor>**
+
 本项目以 **MIT License** 开源，欢迎提交 Issue / Pull Request。
 
-当前工作区已初始化为 Git 仓库并完成首个提交。若尚未配置远端，可执行：
-
 ```bash
-git remote add origin https://github.com/<你的账号>/router-online-monitor.git
-git branch -M main
-git push -u origin main
+git clone https://github.com/feng233/router-online-monitor.git
+cd router-online-monitor
+docker compose up -d --build
 ```
 
-> 发布前请确认仓库不包含 `data/` 下的数据库、路由器密码或任何个人信息；这些路径已在 `.gitignore` 中排除。
+> 仓库不包含 `data/` 下的数据库、路由器密码或任何个人信息；这些路径已在 `.gitignore` 中排除。
+
+### 参与贡献
+
+- Fork 仓库并创建功能分支
+- 提交前运行 `python -m unittest discover -s tests -v`
+- 发起 Pull Request，说明改动内容和验证方式
 
 ## License
 
