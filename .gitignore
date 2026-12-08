@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+data/
+.uicheck/
+.npm-cache/
+.ui-data*/
+.test-data-*/
+testdata-*/
+*.log
+.gh-config/

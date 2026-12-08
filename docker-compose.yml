@@ -1,0 +1,17 @@
+services:
+  router-monitor:
+    build:
+      context: .
+    image: router-monitor:1.0.0
+    container_name: router-monitor
+    ports:
+      - "8787:8080"
+    environment:
+      TZ: Asia/Shanghai
+      RETENTION_DAYS: "365"
+    volumes:
+      - router-monitor-data:/data
+    restart: unless-stopped
+
+volumes:
+  router-monitor-data:

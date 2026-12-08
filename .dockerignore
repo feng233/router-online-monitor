@@ -1,0 +1,17 @@
+data/
+tests/
+.github/
+.uicheck/
+.npm-cache/
+.ui-data*/
+.test-data-*/
+testdata-*/
+**/__pycache__/
+**/*.pyc
+*.png
+*.log
+.git/
+.gitignore
+README.md
+docker-compose.yml
+.gh-config/

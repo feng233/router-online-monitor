@@ -1,0 +1,140 @@
+"""SQLite persistence for routers, clients and online sessions."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("DATA_DIR", BASE_DIR / "data"))
+
+
+def db_path() -> Path:
+    return Path(os.environ.get("DB_PATH", data_dir() / "monitor.db"))
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS routers (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT    NOT NULL,
+    kind         TEXT    NOT NULL DEFAULT 'demo',
+    url          TEXT    NOT NULL DEFAULT '',
+    username     TEXT    NOT NULL DEFAULT '',
+    password     TEXT    NOT NULL DEFAULT '',
+    token        TEXT    NOT NULL DEFAULT '',
+    interval_sec INTEGER NOT NULL DEFAULT 30,
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    created_at   INTEGER NOT NULL,
+    last_poll_at INTEGER,
+    last_ok_at   INTEGER,
+    last_error   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    router_id   INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+    mac         TEXT    NOT NULL,
+    ip          TEXT    NOT NULL DEFAULT '',
+    hostname    TEXT    NOT NULL DEFAULT '',
+    custom_name TEXT    NOT NULL DEFAULT '',
+    hidden      INTEGER NOT NULL DEFAULT 0,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    first_seen  INTEGER NOT NULL,
+    last_seen   INTEGER NOT NULL,
+    UNIQUE (router_id, mac)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    start_ts  INTEGER NOT NULL,
+    end_ts    INTEGER,
+    last_ts   INTEGER NOT NULL,
+    open      INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_client ON sessions (client_id, start_ts);
+CREATE INDEX IF NOT EXISTS idx_sessions_open ON sessions (open, last_ts);
+CREATE INDEX IF NOT EXISTS idx_clients_router ON clients (router_id);
+"""
+
+
+def connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+def init_db() -> None:
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(clients)")}
+        if "sort_order" not in columns:
+            conn.execute("ALTER TABLE clients ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE clients SET sort_order = id WHERE sort_order = 0")
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def public_router(row: sqlite3.Row | dict) -> dict:
+    """Router fields that are safe to expose to the browser."""
+    data = dict(row)
+    return {
+        "id": data["id"],
+        "name": data["name"],
+        "kind": data["kind"],
+        "url": data.get("url", ""),
+        "username": data.get("username", ""),
+        "intervalSec": data.get("interval_sec", 30),
+        "enabled": bool(data.get("enabled", 1)),
+        "createdAt": data.get("created_at"),
+        "lastPollAt": data.get("last_poll_at"),
+        "lastOkAt": data.get("last_ok_at"),
+        "lastError": data.get("last_error"),
+        "hasPassword": bool(data.get("password")),
+        "hasToken": bool(data.get("token")),
+    }
+
+
+def list_routers() -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT * FROM routers ORDER BY id").fetchall()
+        return [public_router(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_router_raw(router_id: int) -> dict | None:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM routers WHERE id = ?", (router_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def purge_old_sessions(days: int) -> int:
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - days * 86400
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM sessions WHERE open = 0 AND COALESCE(end_ts, last_ts) < ?", (cutoff,))
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
