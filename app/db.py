@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -157,8 +158,12 @@ def purge_old_sessions(days: int) -> int:
         conn.close()
 
 
-def backup_bytes() -> bytes:
-    """Return a consistent SQLite snapshot of the current database."""
+def backup_bytes(client_id: int | None = None) -> bytes:
+    """Return a consistent SQLite snapshot.
+
+    When client_id is provided the snapshot contains only that client, its
+    router and its sessions, while keeping the normal three-table schema.
+    """
     target = db_path().parent / f".backup-{os.getpid()}-{int(time.time())}.db"
     source = connect()
     destination = sqlite3.connect(target)
@@ -168,11 +173,72 @@ def backup_bytes() -> bytes:
         destination.close()
         source.close()
     try:
+        if client_id is not None:
+            scoped = sqlite3.connect(target)
+            scoped.row_factory = sqlite3.Row
+            try:
+                row = scoped.execute(
+                    "SELECT id, router_id FROM clients WHERE id = ?", (int(client_id),)
+                ).fetchone()
+                if not row:
+                    raise ValueError("客户端不存在")
+                scoped.execute("PRAGMA foreign_keys = ON")
+                scoped.execute("BEGIN IMMEDIATE")
+                scoped.execute("DELETE FROM sessions WHERE client_id <> ?", (int(client_id),))
+                scoped.execute("DELETE FROM clients WHERE id <> ?", (int(client_id),))
+                scoped.execute("DELETE FROM routers WHERE id <> ?", (int(row["router_id"]),))
+                scoped.commit()
+            finally:
+                scoped.close()
         return target.read_bytes()
     finally:
         target.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm"):
             (target.parent / (target.name + suffix)).unlink(missing_ok=True)
+
+
+def backups_dir() -> Path:
+    return db_path().parent / "backups"
+
+
+def create_auto_backup() -> tuple[str, int]:
+    directory = backups_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    name = f"auto-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.db"
+    payload = backup_bytes()
+    (directory / name).write_bytes(payload)
+    old = sorted(directory.glob("auto-*.db"), key=lambda path: path.stat().st_mtime)
+    for path in old[:-20]:
+        path.unlink(missing_ok=True)
+    return name, len(payload)
+
+
+def backup_file(name: str) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9._-]+\.db", name or "") or ".." in name:
+        raise ValueError("备份文件名无效")
+    path = (backups_dir() / name).resolve()
+    root = backups_dir().resolve()
+    if path.parent != root or not path.is_file():
+        raise ValueError("备份不存在")
+    return path.read_bytes()
+
+
+def reset_database() -> tuple[str, int]:
+    """Create an automatic backup, then remove all routers/clients/sessions."""
+    name, size = create_auto_backup()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM sessions")
+        conn.execute("DELETE FROM clients")
+        conn.execute("DELETE FROM routers")
+        conn.execute(
+            "DELETE FROM sqlite_sequence WHERE name IN ('routers', 'clients', 'sessions')"
+        )
+        conn.commit()
+        return name, size
+    finally:
+        conn.close()
 
 
 def restore_from_bytes(data: bytes) -> dict:

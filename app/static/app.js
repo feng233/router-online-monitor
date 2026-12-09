@@ -148,6 +148,12 @@
     return '—';
   }
 
+  function isClientOnlineNow(client) {
+    const router = state.data?.routers.find((item) => item.id === client.routerId);
+    const threshold = Math.max(90, Number(router?.intervalSec || 30) * 2.5);
+    return Date.now() / 1000 - Number(client.lastSeen || 0) <= threshold;
+  }
+
   function pctFor(ts, data = state.data) {
     if (!data) return 0;
     return ((Number(ts) - data.dayStart) / (data.dayEnd - data.dayStart)) * 100;
@@ -603,7 +609,7 @@
               <span>当日在线</span>
             </div>
             <div class="row-actions">
-              <button class="action-btn" type="button" data-action="rename" data-id="${client.id}" title="重命名" aria-label="重命名 ${esc(client.displayName)}">${I.edit}</button>
+              <button class="action-btn" type="button" data-action="rename" data-id="${client.id}" title="编辑" aria-label="编辑 ${esc(client.displayName)}">${I.edit}</button>
               <button class="action-btn ${hidden ? 'is-active' : ''}" type="button" data-action="toggle-hide" data-id="${client.id}" title="${hidden ? '恢复显示' : '隐藏此客户端'}" aria-label="${hidden ? '恢复显示' : '隐藏'} ${esc(client.displayName)}">${actionHidden}</button>
             </div>
           </div>
@@ -740,13 +746,20 @@
   }
 
   function openDataModal() {
+    const clients = [...(state.data?.clients || [])].sort((left, right) =>
+      `${left.routerName}\u0000${left.displayName}`.localeCompare(`${right.routerName}\u0000${right.displayName}`, 'zh-CN'),
+    );
+    const scopeOptions = [
+      '<option value="">全部设备（完整数据库）</option>',
+      ...clients.map((client) => `<option value="${client.id}">${esc(client.routerName)} · ${esc(client.displayName)}</option>`),
+    ].join('');
     els.modalRoot.innerHTML = `
       <div class="modal-overlay" id="dataOverlay">
         <div class="modal">
           <div class="modal-head">
             <div>
-              <h3>数据库备份与恢复</h3>
-              <p>迁移、备份或在设备间同步全部配置和监控记录</p>
+              <h3>数据库备份、恢复与清理</h3>
+              <p>迁移、备份或在设备间同步配置和监控记录</p>
             </div>
             <button class="modal-close" type="button" data-close aria-label="关闭">×</button>
           </div>
@@ -754,7 +767,12 @@
             <div class="data-card">
               <div>
                 <h4>导出数据库</h4>
-                <p>下载完整 SQLite 数据库，包含路由器配置、管理密码、客户端和全部在线记录。</p>
+                <p>可下载完整数据库，或只导出单台设备及其历史记录。</p>
+                <label class="data-scope">
+                  <span>下载范围</span>
+                  <select id="backupScope">${scopeOptions}</select>
+                </label>
+                <p class="data-scope-desc" id="backupScopeDesc">完整数据库包含所有路由器、客户端和在线记录。</p>
               </div>
               <button class="btn primary small" type="button" id="backupBtn">下载 .db 文件</button>
             </div>
@@ -766,6 +784,14 @@
               <button class="btn danger small" type="button" id="restoreBtn">选择文件并恢复</button>
               <input type="file" id="restoreInput" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
               <div class="data-status" id="restoreStatus"></div>
+            </div>
+            <div class="data-card data-card-danger">
+              <div>
+                <h4>删除数据库</h4>
+                <p>清空所有路由器配置、客户端和全部历史记录。删除前会自动生成一份服务器备份。</p>
+              </div>
+              <button class="btn danger small" type="button" id="resetDbBtn">删除数据库</button>
+              <div class="data-status" id="resetStatus"></div>
             </div>
             <p class="hint data-warning">数据库包含明文路由器密码。请勿把导出的 .db 文件上传到公共网盘或提交到 Git 仓库。</p>
           </div>
@@ -781,9 +807,19 @@
     overlay.addEventListener('click', (event) => {
       if (event.target === overlay) closeModal();
     });
+    const scope = $('#backupScope', overlay);
+    const scopeDesc = $('#backupScopeDesc', overlay);
+    scope.addEventListener('change', () => {
+      const client = clients.find((item) => String(item.id) === scope.value);
+      scopeDesc.textContent = client
+        ? `仅包含 ${client.displayName}、所属路由器配置和它的历史在线记录。`
+        : '完整数据库包含所有路由器、客户端和在线记录。';
+    });
     $('#backupBtn', overlay).addEventListener('click', () => {
       showToast('正在生成数据库备份…');
-      window.location.href = '/api/backup';
+      window.location.href = scope.value
+        ? `/api/backup?client_id=${encodeURIComponent(scope.value)}`
+        : '/api/backup';
     });
 
     const fileInput = $('#restoreInput', overlay);
@@ -816,6 +852,33 @@
       } catch (error) {
         status.className = 'data-status is-error';
         status.textContent = error.message;
+      }
+    });
+
+    const resetStatus = $('#resetStatus', overlay);
+    $('#resetDbBtn', overlay).addEventListener('click', async () => {
+      const confirmed = await confirmDialog({
+        title: '删除数据库',
+        message: '这会删除<b>所有路由器配置、管理密码、客户端和全部历史记录</b>。<br><br>删除前会自动生成一份服务器备份，但当前面板会变为空。确定继续吗？',
+        confirmText: '删除数据库',
+      });
+      if (!confirmed) return;
+      const button = $('#resetDbBtn', overlay);
+      button.disabled = true;
+      resetStatus.className = 'data-status';
+      resetStatus.textContent = '正在生成自动备份并删除…';
+      try {
+        const result = await api('/api/database/reset', { method: 'POST', body: {} });
+        const url = `/api/database/backups/${encodeURIComponent(result.backup)}`;
+        resetStatus.className = 'data-status';
+        resetStatus.innerHTML = `已删除数据库。自动备份：<b>${esc(result.backup)}</b> <a class="backup-download" href="${url}">下载备份</a>`;
+        state.routerId = 'all';
+        showToast('数据库已删除，自动备份已保存');
+        await loadDay({ silent: true });
+      } catch (error) {
+        resetStatus.className = 'data-status is-error';
+        resetStatus.textContent = error.message;
+        button.disabled = false;
       }
     });
     syncBodyLock();
@@ -905,7 +968,7 @@
             </section>
 
             <div class="detail-actions">
-              <button class="btn ghost small" type="button" data-detail-action="rename">${I.edit} 重命名</button>
+              <button class="btn ghost small" type="button" data-detail-action="rename">${I.edit} 编辑</button>
               <button class="btn ghost small" type="button" data-detail-action="hide">${client.hidden ? I.eye : I.eyeOff} ${client.hidden ? '恢复显示' : '隐藏设备'}</button>
               <span class="spacer"></span>
               <button class="btn subtle small" type="button" data-close-detail>关闭</button>
@@ -1206,13 +1269,14 @@
   }
 
   function openRenameModal(client) {
+    const online = isClientOnlineNow(client);
     els.modalRoot.innerHTML = `
       <div class="modal-overlay" id="renameOverlay">
         <form class="modal small" id="renameForm" autocomplete="off">
           <div class="modal-head">
             <div>
-              <h3>重命名客户端</h3>
-              <p>${esc(client.mac)} · ${esc(client.routerName)}</p>
+              <h3>编辑客户端</h3>
+              <p>${esc(client.mac)} · ${esc(client.routerName)} · ${online ? '当前在线' : '当前离线'}</p>
             </div>
             <button class="modal-close" type="button" data-close aria-label="关闭">×</button>
           </div>
@@ -1222,6 +1286,13 @@
               <input name="name" type="text" maxlength="60" value="${esc(client.customName || '')}" placeholder="${esc(client.hostname || '输入自定义名称')}">
               <span class="hint">留空保存会恢复路由器上报的主机名。自定义名称只影响本系统显示。</span>
             </label>
+            <div class="edit-delete">
+              <div>
+                <h4>删除客户端</h4>
+                <p>${online ? '设备当前在线，离线后才能删除。' : '删除会同时移除该设备的全部历史在线记录，且无法撤销。'}</p>
+              </div>
+              <button class="btn danger small" type="button" data-delete ${online ? 'disabled' : ''}>删除客户端</button>
+            </div>
           </div>
           <div class="modal-foot">
             ${client.customName ? '<button class="btn subtle" type="button" data-reset>恢复默认</button>' : ''}
@@ -1240,6 +1311,27 @@
     });
     const reset = $('[data-reset]', form);
     if (reset) reset.addEventListener('click', () => { form.elements.name.value = ''; form.elements.name.focus(); });
+
+    const deleteButton = $('[data-delete]', form);
+    deleteButton?.addEventListener('click', async () => {
+      if (online) return;
+      const confirmed = await confirmDialog({
+        title: '删除客户端',
+        message: `确定删除 <b>${esc(client.displayName)}</b>（${esc(client.mac)}）吗？该设备的全部历史在线记录会一起删除，操作无法撤销。`,
+        confirmText: '删除客户端',
+      });
+      if (!confirmed) return;
+      deleteButton.disabled = true;
+      try {
+        await api(`/api/clients/${client.id}`, { method: 'DELETE' });
+        closeModal();
+        showToast(`已删除「${client.displayName}」`);
+        await loadDay({ silent: true });
+      } catch (error) {
+        showToast(error.message, { error: true });
+        deleteButton.disabled = false;
+      }
+    });
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();

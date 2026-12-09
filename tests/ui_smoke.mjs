@@ -52,6 +52,14 @@ check('online badges rendered', document.querySelectorAll('.badge.online').lengt
 check('avatar rendered', document.querySelectorAll('.avatar').length === 7);
 check('connection icons rendered', document.querySelectorAll('.duration-link').length === 7);
 check('drag handles rendered', document.querySelectorAll('.drag-handle').length === 7);
+const offlineRow = document.querySelector('.client-row .badge.offline')?.closest('.client-row');
+if (offlineRow) {
+  offlineRow.querySelector('[data-action="rename"]').click();
+  await wait(100);
+  check('offline client can be deleted', Boolean(document.querySelector('#renameOverlay [data-delete]:not([disabled])')));
+  document.querySelector('#renameOverlay .modal-close').click();
+  await wait(100);
+}
 check('total duration shown', /小时|分钟/.test(text('.duration b')));
 check('date label rendered', /\d{4}年\d{1,2}月\d{1,2}日/.test(text('#dateLabel')), text('#dateLabel'));
 const initialDateLabel = text('#dateLabel');
@@ -117,6 +125,8 @@ renameButton.click();
 await wait(150);
 const renameForm = document.querySelector('#renameForm');
 check('rename modal opens', Boolean(renameForm));
+check('edit modal title', document.querySelector('#renameOverlay h3').textContent.includes('编辑'));
+check('edit delete control', Boolean(document.querySelector('#renameOverlay [data-delete]')));
 renameForm.elements.name.value = '测试设备';
 renameForm.querySelector('button[type="submit"]').click();
 await wait(900);
@@ -171,6 +181,9 @@ document.querySelector('#dataBtn').click();
 await wait(120);
 check('data modal opens', Boolean(document.querySelector('#dataOverlay')));
 check('backup button present', Boolean(document.querySelector('#backupBtn')));
+check('backup scope present', Boolean(document.querySelector('#backupScope')));
+check('single device backup option', document.querySelectorAll('#backupScope option').length > 1);
+check('delete database button present', Boolean(document.querySelector('#resetDbBtn')));
 check('restore input present', Boolean(document.querySelector('#restoreInput')));
 document.querySelector('.modal-close').click();
 

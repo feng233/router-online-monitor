@@ -566,6 +566,27 @@ def reorder_router_clients(router_id: int, ids: list) -> int:
         conn.close()
 
 
+def delete_client_record(client_id: int) -> None:
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT c.last_seen, r.interval_sec FROM clients c "
+            "JOIN routers r ON r.id = c.router_id WHERE c.id = ?",
+            (client_id,),
+        ).fetchone()
+        if not row:
+            raise ApiError(404, "客户端不存在")
+        threshold = max(90, float(row["interval_sec"] or 30) * 2.5)
+        if int(time.time()) - int(row["last_seen"] or 0) <= threshold:
+            raise ApiError(409, "设备当前在线，离线后才能删除")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM sessions WHERE client_id = ?", (client_id,))
+        conn.execute("DELETE FROM clients WHERE id = ?", (client_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def update_client(client_id: int, body: dict) -> dict:
     conn = db.connect()
     try:
@@ -723,11 +744,45 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if method == "GET" and path == "/api/backup":
-            payload = db.backup_bytes()
-            filename = f"router-monitor-{timeutil.today_str().replace('-', '')}.db"
+            raw_client = (query.get("client_id") or [None])[0]
+            client_id = None
+            if raw_client:
+                try:
+                    client_id = int(raw_client)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "设备参数不正确")
+            try:
+                payload = db.backup_bytes(client_id)
+            except ValueError as exc:
+                raise ApiError(404, str(exc))
+            suffix = f"-device-{client_id}" if client_id is not None else ""
+            filename = f"router-monitor{suffix}-{timeutil.today_str().replace('-', '')}.db"
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if method == "POST" and path == "/api/database/reset":
+            try:
+                name, size = db.reset_database()
+            except Exception:
+                log.exception("database reset failed")
+                raise ApiError(500, "删除数据库失败，原数据未变更")
+            self._send_json(200, {"ok": True, "backup": name, "size": size})
+            return
+        backup_match = re.fullmatch(r"/api/database/backups/([^/]+)", path)
+        if backup_match and method == "GET":
+            name = urllib.parse.unquote(backup_match.group(1))
+            try:
+                payload = db.backup_file(name)
+            except ValueError as exc:
+                raise ApiError(404, str(exc))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -791,6 +846,10 @@ class Handler(BaseHTTPRequestHandler):
         if client_match and method == "PATCH":
             body = self._read_json()
             self._send_json(200, {"client": update_client(int(client_match.group(1)), body)})
+            return
+        if client_match and method == "DELETE":
+            delete_client_record(int(client_match.group(1)))
+            self._send_json(200, {"ok": True})
             return
         raise ApiError(404, "接口不存在")
 

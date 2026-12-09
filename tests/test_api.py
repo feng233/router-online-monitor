@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -167,6 +168,31 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.request("PATCH", f"/api/routers/{router_id}/order", {"ids": ids})
+
+    def test_03c_delete_client_only_when_offline(self):
+        _, day = self.request("GET", "/api/day")
+        online = next(client for client in day["clients"] if client["online"])
+        status, payload = self.request("DELETE", f"/api/clients/{online['id']}")
+        self.assertEqual(status, 409, payload)
+
+        conn = db.connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO clients (router_id, mac, ip, hostname, sort_order, first_seen, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, 0, 0)",
+                (ApiTest.demo_router_id, "AA:BB:CC:DD:EE:99", "10.9.9.9", "离线测试", 999),
+            )
+            client_id = int(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, payload = self.request("DELETE", f"/api/clients/{client_id}")
+        self.assertEqual(status, 200, payload)
+        status, _ = self.request("GET", f"/api/clients/{client_id}")
+        self.assertEqual(status, 404)
+        status, _ = self.request("DELETE", f"/api/clients/{client_id}")
+        self.assertEqual(status, 404)
 
     def test_05_client_detail(self):
         _, day = self.request("GET", "/api/day")
@@ -363,6 +389,51 @@ class ApiTest(unittest.TestCase):
         status, payload = self.request("POST", "/api/restore")
         self.assertEqual(status, 400)
         self.assertIn("空", payload["error"])
+
+        # A scoped export contains only the selected client and its router.
+        scoped_url = f"http://127.0.0.1:{self.port}/api/backup?client_id={target['id']}"
+        with urllib.request.urlopen(scoped_url, timeout=20) as response:
+            scoped = response.read()
+        scoped_path = TEST_DATA_DIR / "scoped.db"
+        scoped_path.write_bytes(scoped)
+        scoped_conn = sqlite3.connect(scoped_path)
+        try:
+            self.assertEqual(scoped_conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0], 1)
+            self.assertEqual(scoped_conn.execute("SELECT COUNT(*) FROM routers").fetchone()[0], 1)
+            self.assertEqual(
+                scoped_conn.execute("SELECT id FROM clients").fetchone()[0], target["id"]
+            )
+        finally:
+            scoped_conn.close()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/api/backup?client_id=999999", timeout=10
+            )
+        self.assertEqual(caught.exception.code, 404)
+
+        # Deleting the database must auto-backup first, then expose that backup.
+        status, result = self.request("POST", "/api/database/reset")
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["backup"].startswith("auto-"))
+        backup_name = result["backup"]
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self.port}/api/database/backups/{backup_name}", timeout=20
+        ) as response:
+            auto_backup = response.read()
+        self.assertTrue(auto_backup.startswith(b"SQLite format 3\x00"))
+        _, empty = self.request("GET", "/api/day")
+        self.assertEqual(empty["routers"], [])
+        self.assertEqual(empty["clients"], [])
+
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/restore",
+            data=backup,
+            method="POST",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(result["ok"])
 
 
 if __name__ == "__main__":
