@@ -388,14 +388,69 @@ class H3cAdapter(Adapter):
             )
         return clients
 
+    @staticmethod
+    def parse_access_list(html: str) -> list[ClientInfo]:
+        """Parse the access-control list, which includes wired LAN clients."""
+        match = re.search(r"var\s+net_mac_list\s*=\s*new\s+Array\((.*?)\n\s*\);", html, re.S)
+        if not match:
+            raise AdapterError("H3C 接入用户页面结构已变化")
+        clients: list[ClientInfo] = []
+        seen: set[str] = set()
+        for entry in re.findall(r'"([^"]*)"', match.group(1)):
+            parts = entry.split(";")
+            if len(parts) < 7:
+                continue
+            ip = parts[0].split("(")[0].strip()
+            mac = normalize_mac(parts[1])
+            if not mac or mac in seen or not ip or ip == "离线":
+                continue
+            if parts[5].strip().lower() not in ("on", "online", "1"):
+                continue
+            seen.add(mac)
+            link = parts[6].strip().upper()
+            connection = "wired" if link == "LAN" else ("wifi" if link.startswith("WLAN") else "")
+            band = "5G" if link == "WLAN6" else ("2.4G" if link == "WLAN" else "")
+            clients.append(
+                ClientInfo(
+                    mac=mac,
+                    ip=ip,
+                    hostname=parts[3].strip(),
+                    connection=connection,
+                    band=band,
+                )
+            )
+        return clients
+
+    def _access_list(self, session_id: str) -> list[ClientInfo]:
+        raw = self._open(
+            "/mobile_access_net_list.asp",
+            cookie=f"USERLOGINIDFLAG={urllib.parse.quote(session_id, safe='')}",
+        )
+        return self.parse_access_list(raw.decode("gb18030", errors="replace"))
+
     def _client_list(self, session_id: str) -> list[ClientInfo]:
         cookie = f"USERLOGINIDFLAG={urllib.parse.quote(session_id, safe='')}"
         try:
             raw = self._open("/wlan_ap_client_list.asp?refresh=yes", cookie=cookie)
-            return self.parse_client_list(raw.decode("gb18030", errors="replace"))
+            rich = self.parse_client_list(raw.decode("gb18030", errors="replace"))
         except AdapterError:
             raw = self._open("/mobile.asp", cookie=cookie)
-            return self.parse_mac_list(raw.decode("gb18030", errors="replace"))
+            rich = self.parse_mac_list(raw.decode("gb18030", errors="replace"))
+        try:
+            access = self._access_list(session_id)
+        except AdapterError:
+            return rich
+        merged = {client.mac: client for client in rich}
+        for client in access:
+            existing = merged.get(client.mac)
+            if existing is None:
+                merged[client.mac] = client
+                continue
+            if client.connection:
+                existing.connection = client.connection
+            if not existing.band and client.band:
+                existing.band = client.band
+        return list(merged.values())
 
     def fetch(self) -> list[ClientInfo]:
         key = (self.base, self.password)

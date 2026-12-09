@@ -81,6 +81,20 @@ class AdapterParserTest(unittest.TestCase):
         self.assertEqual(clients[1].band, "5G")
         self.assertEqual(clients[1].ssid, "H3C_7C1E04_5G")
 
+    def test_h3c_access_list_includes_wired(self):
+        html = """
+        var net_mac_list=new Array("192.168.124.108(本机);D6:51:EB:55:BD:27;;Oec-turbo;allow;on;LAN;0;static;0;"
+        ,"192.168.124.106;00:2B:67:79:9E:C0;;LEGION;allow;on;LAN;0;static;0;"
+        ,"离线;08:D2:3E:22:DA:17;;Silence;allow;out;WLAN6;0;static;0;"
+        );
+        """
+        clients = adapters.H3cAdapter.parse_access_list(html)
+        self.assertEqual(len(clients), 2)
+        self.assertEqual(clients[0].ip, "192.168.124.108")
+        self.assertEqual(clients[0].connection, "wired")
+        self.assertEqual(clients[0].hostname, "Oec-turbo")
+        self.assertEqual(clients[1].mac, "00:2B:67:79:9E:C0")
+
     def test_h3c_password_encoder(self):
         encoded = adapters.H3cAdapter.encode_password("abc123")
         self.assertEqual(len(encoded), 6)
