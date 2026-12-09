@@ -158,11 +158,11 @@ def purge_old_sessions(days: int) -> int:
         conn.close()
 
 
-def backup_bytes(client_id: int | None = None) -> bytes:
+def backup_bytes(router_id: int | None = None) -> bytes:
     """Return a consistent SQLite snapshot.
 
-    When client_id is provided the snapshot contains only that client, its
-    router and its sessions, while keeping the normal three-table schema.
+    When router_id is provided the snapshot contains only that router, its
+    clients and their sessions, while keeping the normal three-table schema.
     """
     target = db_path().parent / f".backup-{os.getpid()}-{int(time.time())}.db"
     source = connect()
@@ -173,20 +173,23 @@ def backup_bytes(client_id: int | None = None) -> bytes:
         destination.close()
         source.close()
     try:
-        if client_id is not None:
+        if router_id is not None:
             scoped = sqlite3.connect(target)
             scoped.row_factory = sqlite3.Row
             try:
-                row = scoped.execute(
-                    "SELECT id, router_id FROM clients WHERE id = ?", (int(client_id),)
-                ).fetchone()
-                if not row:
-                    raise ValueError("客户端不存在")
+                if not scoped.execute(
+                    "SELECT 1 FROM routers WHERE id = ?", (int(router_id),)
+                ).fetchone():
+                    raise ValueError("路由器不存在")
                 scoped.execute("PRAGMA foreign_keys = ON")
                 scoped.execute("BEGIN IMMEDIATE")
-                scoped.execute("DELETE FROM sessions WHERE client_id <> ?", (int(client_id),))
-                scoped.execute("DELETE FROM clients WHERE id <> ?", (int(client_id),))
-                scoped.execute("DELETE FROM routers WHERE id <> ?", (int(row["router_id"]),))
+                scoped.execute(
+                    "DELETE FROM sessions WHERE client_id NOT IN "
+                    "(SELECT id FROM clients WHERE router_id = ?)",
+                    (int(router_id),),
+                )
+                scoped.execute("DELETE FROM clients WHERE router_id <> ?", (int(router_id),))
+                scoped.execute("DELETE FROM routers WHERE id <> ?", (int(router_id),))
                 scoped.commit()
             finally:
                 scoped.close()

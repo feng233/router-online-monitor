@@ -390,24 +390,32 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("空", payload["error"])
 
-        # A scoped export contains only the selected client and its router.
-        scoped_url = f"http://127.0.0.1:{self.port}/api/backup?client_id={target['id']}"
+        # A scoped export contains only the selected router and its clients.
+        _, current = self.request("GET", "/api/day")
+        scoped_router = current["routers"][0]
+        scoped_url = f"http://127.0.0.1:{self.port}/api/backup?router_id={scoped_router['id']}"
         with urllib.request.urlopen(scoped_url, timeout=20) as response:
             scoped = response.read()
         scoped_path = TEST_DATA_DIR / "scoped.db"
         scoped_path.write_bytes(scoped)
         scoped_conn = sqlite3.connect(scoped_path)
         try:
-            self.assertEqual(scoped_conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0], 1)
             self.assertEqual(scoped_conn.execute("SELECT COUNT(*) FROM routers").fetchone()[0], 1)
+            router_id = scoped_conn.execute("SELECT id FROM routers").fetchone()[0]
+            self.assertEqual(router_id, scoped_router["id"])
+            client_count = scoped_conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0]
+            self.assertGreater(client_count, 1)
             self.assertEqual(
-                scoped_conn.execute("SELECT id FROM clients").fetchone()[0], target["id"]
+                scoped_conn.execute(
+                    "SELECT COUNT(*) FROM clients WHERE router_id <> ?", (router_id,)
+                ).fetchone()[0],
+                0,
             )
         finally:
             scoped_conn.close()
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}/api/backup?client_id=999999", timeout=10
+                f"http://127.0.0.1:{self.port}/api/backup?router_id=999999", timeout=10
             )
         self.assertEqual(caught.exception.code, 404)
 

@@ -584,7 +584,6 @@
     const link = connectionLabel(client);
     const linkIcon = client.connectionType === 'wired' ? I.wired : (client.connectionType === 'wifi' ? I.wifi : '');
 
-    const actionHidden = hidden ? I.eye : I.eyeOff;
     return `
       <article class="client-row ${hidden ? 'is-hidden' : ''}" data-client-id="${client.id}" data-router-id="${client.routerId}">
         <div class="client-info">
@@ -610,7 +609,6 @@
             </div>
             <div class="row-actions">
               <button class="action-btn" type="button" data-action="rename" data-id="${client.id}" title="编辑" aria-label="编辑 ${esc(client.displayName)}">${I.edit}</button>
-              <button class="action-btn ${hidden ? 'is-active' : ''}" type="button" data-action="toggle-hide" data-id="${client.id}" title="${hidden ? '恢复显示' : '隐藏此客户端'}" aria-label="${hidden ? '恢复显示' : '隐藏'} ${esc(client.displayName)}">${actionHidden}</button>
             </div>
           </div>
         </div>
@@ -746,12 +744,12 @@
   }
 
   function openDataModal() {
-    const clients = [...(state.data?.clients || [])].sort((left, right) =>
-      `${left.routerName}\u0000${left.displayName}`.localeCompare(`${right.routerName}\u0000${right.displayName}`, 'zh-CN'),
+    const routers = [...(state.data?.routers || [])].sort((left, right) =>
+      String(left.name).localeCompare(String(right.name), 'zh-CN'),
     );
     const scopeOptions = [
-      '<option value="">全部设备（完整数据库）</option>',
-      ...clients.map((client) => `<option value="${client.id}">${esc(client.routerName)} · ${esc(client.displayName)}</option>`),
+      '<option value="">全部路由器（完整数据库）</option>',
+      ...routers.map((router) => `<option value="${router.id}">${esc(router.name)} · ${esc(router.kind)}</option>`),
     ].join('');
     els.modalRoot.innerHTML = `
       <div class="modal-overlay" id="dataOverlay">
@@ -767,7 +765,7 @@
             <div class="data-card">
               <div>
                 <h4>导出数据库</h4>
-                <p>可下载完整数据库，或只导出单台设备及其历史记录。</p>
+                <p>可下载完整数据库，或只导出单台路由器及其客户端历史。</p>
                 <label class="data-scope">
                   <span>下载范围</span>
                   <select id="backupScope">${scopeOptions}</select>
@@ -810,15 +808,15 @@
     const scope = $('#backupScope', overlay);
     const scopeDesc = $('#backupScopeDesc', overlay);
     scope.addEventListener('change', () => {
-      const client = clients.find((item) => String(item.id) === scope.value);
-      scopeDesc.textContent = client
-        ? `仅包含 ${client.displayName}、所属路由器配置和它的历史在线记录。`
+      const router = routers.find((item) => String(item.id) === scope.value);
+      scopeDesc.textContent = router
+        ? `仅包含 ${router.name} 的配置、它下面的全部客户端和历史在线记录。`
         : '完整数据库包含所有路由器、客户端和在线记录。';
     });
     $('#backupBtn', overlay).addEventListener('click', () => {
       showToast('正在生成数据库备份…');
       window.location.href = scope.value
-        ? `/api/backup?client_id=${encodeURIComponent(scope.value)}`
+        ? `/api/backup?router_id=${encodeURIComponent(scope.value)}`
         : '/api/backup';
     });
 
@@ -969,7 +967,6 @@
 
             <div class="detail-actions">
               <button class="btn ghost small" type="button" data-detail-action="rename">${I.edit} 编辑</button>
-              <button class="btn ghost small" type="button" data-detail-action="hide">${client.hidden ? I.eye : I.eyeOff} ${client.hidden ? '恢复显示' : '隐藏设备'}</button>
               <span class="spacer"></span>
               <button class="btn subtle small" type="button" data-close-detail>关闭</button>
             </div>
@@ -991,10 +988,6 @@
       });
     });
     $('[data-detail-action="rename"]', overlay)?.addEventListener('click', () => openRenameModal(client));
-    $('[data-detail-action="hide"]', overlay)?.addEventListener('click', () => {
-      closeModal();
-      toggleHidden(client, !client.hidden);
-    });
     syncBodyLock();
   }
 
@@ -1286,6 +1279,13 @@
               <input name="name" type="text" maxlength="60" value="${esc(client.customName || '')}" placeholder="${esc(client.hostname || '输入自定义名称')}">
               <span class="hint">留空保存会恢复路由器上报的主机名。自定义名称只影响本系统显示。</span>
             </label>
+            <div class="edit-visibility">
+              <div>
+                <h4>显示状态</h4>
+                <p>${client.hidden ? '该客户端已隐藏，恢复后会重新出现在列表和「全部路由器」中。' : '隐藏后默认不再显示，可在「显示已隐藏」中重新找到。'}</p>
+              </div>
+              <button class="btn subtle small" type="button" data-visibility>${client.hidden ? I.eye : I.eyeOff} ${client.hidden ? '恢复显示' : '隐藏客户端'}</button>
+            </div>
             <div class="edit-delete">
               <div>
                 <h4>删除客户端</h4>
@@ -1311,6 +1311,13 @@
     });
     const reset = $('[data-reset]', form);
     if (reset) reset.addEventListener('click', () => { form.elements.name.value = ''; form.elements.name.focus(); });
+
+    const visibilityButton = $('[data-visibility]', form);
+    visibilityButton?.addEventListener('click', async () => {
+      visibilityButton.disabled = true;
+      await toggleHidden(client, !client.hidden);
+      closeModal();
+    });
 
     const deleteButton = $('[data-delete]', form);
     deleteButton?.addEventListener('click', async () => {
@@ -1545,7 +1552,6 @@
       const client = state.data?.clients.find((c) => c.id === Number(button.dataset.id));
       if (!client) return;
       if (button.dataset.action === 'rename') openRenameModal(client);
-      else if (button.dataset.action === 'toggle-hide') toggleHidden(client, !client.hidden);
       else if (button.dataset.action === 'details') openClientDetail(client);
     });
 

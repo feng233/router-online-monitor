@@ -744,18 +744,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if method == "GET" and path == "/api/backup":
-            raw_client = (query.get("client_id") or [None])[0]
-            client_id = None
-            if raw_client:
+            raw_router = (query.get("router_id") or [None])[0]
+            router_id = None
+            if raw_router:
                 try:
-                    client_id = int(raw_client)
+                    router_id = int(raw_router)
                 except (TypeError, ValueError):
-                    raise ApiError(400, "设备参数不正确")
+                    raise ApiError(400, "路由器参数不正确")
             try:
-                payload = db.backup_bytes(client_id)
+                payload = db.backup_bytes(router_id)
             except ValueError as exc:
                 raise ApiError(404, str(exc))
-            suffix = f"-device-{client_id}" if client_id is not None else ""
+            suffix = f"-router-{router_id}" if router_id is not None else ""
             filename = f"router-monitor{suffix}-{timeutil.today_str().replace('-', '')}.db"
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")

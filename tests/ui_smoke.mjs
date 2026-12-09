@@ -105,9 +105,10 @@ check('client detail radio fields', document.querySelectorAll('.detail-grid .det
 document.querySelector('[data-close-detail]').click();
 await wait(150);
 
-// Hide a client, then verify it disappears and can be shown again.
-const firstHide = document.querySelector('[data-action="toggle-hide"]');
-firstHide.click();
+// Hide a client through the edit menu, then verify it can be shown again.
+document.querySelector('[data-action="rename"]').click();
+await wait(150);
+document.querySelector('#renameOverlay [data-visibility]').click();
 await wait(900);
 check('hide removes row', rows().length === 6, `rows=${rows().length}`);
 check('hidden count updates', text('#hiddenCount') === '1', text('#hiddenCount'));
@@ -118,6 +119,7 @@ toggle.dispatchEvent(new window.Event('change', { bubbles: true }));
 await wait(250);
 check('hidden rows visible when toggled', rows().length === 7, `rows=${rows().length}`);
 check('hidden badge visible', document.querySelectorAll('.badge.hidden').length === 1);
+check('hide control moved into edit menu', document.querySelectorAll('[data-action="toggle-hide"]').length === 0);
 
 // Rename the client.
 const renameButton = document.querySelector('[data-action="rename"]');
@@ -182,7 +184,7 @@ await wait(120);
 check('data modal opens', Boolean(document.querySelector('#dataOverlay')));
 check('backup button present', Boolean(document.querySelector('#backupBtn')));
 check('backup scope present', Boolean(document.querySelector('#backupScope')));
-check('single device backup option', document.querySelectorAll('#backupScope option').length > 1);
+check('single router backup option', document.querySelectorAll('#backupScope option').length > 1);
 check('delete database button present', Boolean(document.querySelector('#resetDbBtn')));
 check('restore input present', Boolean(document.querySelector('#restoreInput')));
 document.querySelector('.modal-close').click();
