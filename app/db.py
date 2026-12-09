@@ -6,7 +6,6 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -44,6 +43,13 @@ CREATE TABLE IF NOT EXISTS clients (
     custom_name TEXT    NOT NULL DEFAULT '',
     hidden      INTEGER NOT NULL DEFAULT 0,
     sort_order  INTEGER NOT NULL DEFAULT 0,
+    connection_type TEXT NOT NULL DEFAULT '',
+    band        TEXT    NOT NULL DEFAULT '',
+    ssid        TEXT    NOT NULL DEFAULT '',
+    channel     TEXT    NOT NULL DEFAULT '',
+    signal      INTEGER,
+    rx_rate     REAL,
+    tx_rate     REAL,
     first_seen  INTEGER NOT NULL,
     last_seen   INTEGER NOT NULL,
     UNIQUE (router_id, mac)
@@ -80,10 +86,21 @@ def init_db() -> None:
     try:
         conn.executescript(SCHEMA)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(clients)")}
-        if "sort_order" not in columns:
-            conn.execute("ALTER TABLE clients ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        additions = {
+            "sort_order": "INTEGER NOT NULL DEFAULT 0",
+            "connection_type": "TEXT NOT NULL DEFAULT ''",
+            "band": "TEXT NOT NULL DEFAULT ''",
+            "ssid": "TEXT NOT NULL DEFAULT ''",
+            "channel": "TEXT NOT NULL DEFAULT ''",
+            "signal": "INTEGER",
+            "rx_rate": "REAL",
+            "tx_rate": "REAL",
+        }
+        for name, ddl in additions.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE clients ADD COLUMN {name} {ddl}")
         conn.execute("UPDATE clients SET sort_order = id WHERE sort_order = 0")
-        conn.execute("PRAGMA user_version = 2")
+        conn.execute("PRAGMA user_version = 3")
         conn.commit()
     finally:
         conn.close()
@@ -138,3 +155,71 @@ def purge_old_sessions(days: int) -> int:
         return cur.rowcount
     finally:
         conn.close()
+
+
+def backup_bytes() -> bytes:
+    """Return a consistent SQLite snapshot of the current database."""
+    target = db_path().parent / f".backup-{os.getpid()}-{int(time.time())}.db"
+    source = connect()
+    destination = sqlite3.connect(target)
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+        source.close()
+    try:
+        return target.read_bytes()
+    finally:
+        target.unlink(missing_ok=True)
+        for suffix in ("-wal", "-shm"):
+            (target.parent / (target.name + suffix)).unlink(missing_ok=True)
+
+
+def restore_from_bytes(data: bytes) -> dict:
+    """Validate an uploaded SQLite file and replace all local records."""
+    if not data.startswith(b"SQLite format 3\x00"):
+        raise ValueError("文件不是有效的 SQLite 数据库")
+    target = db_path().parent / f".restore-{os.getpid()}-{int(time.time())}.db"
+    target.write_bytes(data)
+    backup = sqlite3.connect(target)
+    backup.row_factory = sqlite3.Row
+    try:
+        expected = {"routers", "clients", "sessions"}
+        tables = {
+            row["name"] for row in backup.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if not expected.issubset(tables):
+            raise ValueError("备份缺少 routers / clients / sessions 表")
+        conn = connect()
+        try:
+            for table in expected:
+                current_columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+                backup_columns = [row["name"] for row in backup.execute(f"PRAGMA table_info({table})")]
+                if current_columns != backup_columns:
+                    raise ValueError(f"备份版本不兼容（{table} 字段不一致）")
+            counts = {
+                table: backup.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in expected
+            }
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM sessions")
+            conn.execute("DELETE FROM clients")
+            conn.execute("DELETE FROM routers")
+            conn.execute("ATTACH DATABASE ? AS incoming", (str(target),))
+            for table in ("routers", "clients", "sessions"):
+                conn.execute(f"INSERT INTO {table} SELECT * FROM incoming.{table}")
+            conn.commit()
+            return counts
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    finally:
+        backup.close()
+        target.unlink(missing_ok=True)
+        for suffix in ("-wal", "-shm"):
+            (target.parent / (target.name + suffix)).unlink(missing_ok=True)
+

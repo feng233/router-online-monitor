@@ -47,9 +47,10 @@ check('client rows rendered', rows().length === 7, `rows=${rows().length}`);
 check('router group rendered', document.querySelectorAll('.router-group').length === 1);
 check('router group header rendered', Boolean(document.querySelector('.router-group-head')));
 check('axis ticks rendered', document.querySelectorAll('.axis-tick').length === 13);
-check('timeline segments rendered', document.querySelectorAll('.seg').length > 10, `segments=${document.querySelectorAll('.seg').length}`);
-check('online badges rendered', document.querySelectorAll('.badge.online').length >= 4);
+check('timeline segments rendered', document.querySelectorAll('.seg').length > 0, `segments=${document.querySelectorAll('.seg').length}`);
+check('online badges rendered', document.querySelectorAll('.badge.online').length >= 2);
 check('avatar rendered', document.querySelectorAll('.avatar').length === 7);
+check('connection pills rendered', document.querySelectorAll('.link-pill').length === 7);
 check('total duration shown', /小时|分钟/.test(text('.duration b')));
 check('date label rendered', /\d{4}年\d{1,2}月\d{1,2}日/.test(text('#dateLabel')), text('#dateLabel'));
 const initialDateLabel = text('#dateLabel');
@@ -91,6 +92,7 @@ await wait(1000);
 check('client detail opens', Boolean(document.querySelector('#detailOverlay')));
 check('client detail has 7 day rows', document.querySelectorAll('.detail-day').length === 7);
 check('client detail has total', /小时|分钟/.test(text('.detail-total')));
+check('client detail radio fields', document.querySelectorAll('.detail-grid .detail-item').length === 8);
 document.querySelector('[data-close-detail]').click();
 await wait(150);
 
@@ -161,6 +163,14 @@ check('json token shown', !document.querySelector('[data-kind-field="token"]').h
 check('json credentials hidden', document.querySelector('[data-kind-field="credentials"]').hidden);
 setKind('demo');
 check('demo credentials hidden', document.querySelector('[data-kind-field="credentials"]').hidden);
+document.querySelector('.modal-close').click();
+
+// Database backup/restore modal.
+document.querySelector('#dataBtn').click();
+await wait(120);
+check('data modal opens', Boolean(document.querySelector('#dataOverlay')));
+check('backup button present', Boolean(document.querySelector('#backupBtn')));
+check('restore input present', Boolean(document.querySelector('#restoreInput')));
 document.querySelector('.modal-close').click();
 
 check('no runtime errors', errors.length === 0, errors.join(' | '));

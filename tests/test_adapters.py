@@ -65,6 +65,22 @@ class AdapterParserTest(unittest.TestCase):
         with self.assertRaises(adapters.AdapterError):
             adapters.H3cAdapter.parse_mac_list("<html>login page</html>")
 
+    def test_h3c_rich_client_list(self):
+        html = """
+        var dhcpd_client_list=new Array(
+        "0;e8:4a:54:0b:26:29;192.168.124.101;米家智能插座3;H3C_7C1E04;2.4G-6;65;72;直连",
+        "1;ea:bb:ae:42:f4:be;192.168.124.105;2333;H3C_7C1E04_5G;5G-36;26;144;直连"
+        );
+        """
+        clients = adapters.H3cAdapter.parse_client_list(html)
+        self.assertEqual(len(clients), 2)
+        self.assertEqual(clients[0].band, "2.4G")
+        self.assertEqual(clients[0].channel, "6")
+        self.assertEqual(clients[0].signal, 65)
+        self.assertEqual(clients[0].rx_rate, 72)
+        self.assertEqual(clients[1].band, "5G")
+        self.assertEqual(clients[1].ssid, "H3C_7C1E04_5G")
+
     def test_h3c_password_encoder(self):
         encoded = adapters.H3cAdapter.encode_password("abc123")
         self.assertEqual(len(encoded), 6)

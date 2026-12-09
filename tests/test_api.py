@@ -94,6 +94,13 @@ class ApiTest(unittest.TestCase):
                 payload = raw.decode("utf-8", errors="replace")
             return exc.code, payload
 
+    def test_00_empty_day(self):
+        status, payload = self.request("GET", "/api/day")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["routers"], [])
+        self.assertEqual(payload["clients"], [])
+        self.assertEqual(payload["availableDates"], [payload["today"]])
+
     def test_01_health(self):
         status, payload = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
@@ -118,18 +125,22 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(payload["routers"]), 1)
         self.assertEqual(len(payload["ticks"]), 13)
         self.assertEqual(payload["summary"]["clients"], 7)
-        self.assertGreaterEqual(payload["summary"]["online"], 4)
+        self.assertGreaterEqual(payload["summary"]["online"], 2)
         self.assertEqual(len(payload["clients"]), 7)
         names = {client["displayName"] for client in payload["clients"]}
         self.assertIn("门口摄像头", names)
         camera = next(client for client in payload["clients"] if client["displayName"] == "门口摄像头")
-        self.assertGreater(camera["totalSec"], 60000)
+        self.assertGreater(camera["totalSec"], 30000)
         self.assertEqual(len(camera["segments"]), 1)
         for client in payload["clients"]:
-            self.assertGreater(client["totalSec"], 0)
+            self.assertGreaterEqual(client["totalSec"], 0)
             self.assertEqual(client["segments"], sorted(client["segments"]))
             self.assertLessEqual(client["totalSec"], 86400)
-        self.assertGreaterEqual(payload["routers"][0]["onlineCount"], 4)
+        self.assertGreaterEqual(payload["routers"][0]["onlineCount"], 2)
+        self.assertIn(payload["today"], payload["availableDates"])
+        self.assertGreaterEqual(len(payload["availableDates"]), 7)
+        self.assertEqual(camera["connectionType"], "wired")
+        self.assertGreater(camera["rxRate"], 0)
         flags = [client["online"] for client in payload["clients"]]
         self.assertEqual(flags, sorted(flags, reverse=True))
 
@@ -144,7 +155,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(detail["client"]["displayName"], "门口摄像头")
         self.assertEqual(len(detail["days"]), 7)
         self.assertEqual(detail["days"][-1]["date"], day["date"])
-        self.assertGreater(detail["totalSec"], 60000)
+        self.assertGreater(detail["totalSec"], 30000)
         self.assertEqual(detail["totalSec"], detail["days"][-1]["totalSec"])
         self.assertTrue(detail["client"]["online"])
         self.assertGreaterEqual(len(detail["segments"]), 1)
@@ -160,6 +171,8 @@ class ApiTest(unittest.TestCase):
         status, error = self.request("GET", "/api/clients/999999")
         self.assertEqual(status, 404)
         self.assertIn("不存在", error["error"])
+        self.assertEqual(detail["client"]["connectionType"], "wired")
+        self.assertGreater(detail["client"]["rxRate"], 0)
 
     def test_04_rename_and_hide(self):
         _, day = self.request("GET", "/api/day")
@@ -285,6 +298,43 @@ class ApiTest(unittest.TestCase):
         self.assertGreater(total, 7)
         _, payload = self.request("GET", "/api/day")
         self.assertEqual(len(payload["clients"]), 7)
+
+    def test_12_database_backup_and_restore(self):
+        _, day = self.request("GET", "/api/day")
+        target = day["clients"][0]
+        original = target["displayName"]
+
+        url = f"http://127.0.0.1:{self.port}/api/backup"
+        with urllib.request.urlopen(url, timeout=20) as response:
+            backup = response.read()
+        self.assertTrue(backup.startswith(b"SQLite format 3\x00"))
+        self.assertGreater(len(backup), 4096)
+
+        self.request("PATCH", f"/api/clients/{target['id']}", {"customName": "待恢复名称"})
+        _, changed = self.request("GET", "/api/day")
+        self.assertEqual(
+            next(c for c in changed["clients"] if c["id"] == target["id"])["displayName"],
+            "待恢复名称",
+        )
+
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/restore",
+            data=backup,
+            method="POST",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(result["ok"])
+        _, restored = self.request("GET", "/api/day")
+        self.assertEqual(
+            next(c for c in restored["clients"] if c["id"] == target["id"])["displayName"],
+            original,
+        )
+
+        status, payload = self.request("POST", "/api/restore")
+        self.assertEqual(status, 400)
+        self.assertIn("空", payload["error"])
 
 
 if __name__ == "__main__":

@@ -27,6 +27,13 @@ class ClientInfo:
     mac: str
     ip: str = ""
     hostname: str = ""
+    connection: str = ""
+    band: str = ""
+    ssid: str = ""
+    channel: str = ""
+    signal: int | None = None
+    rx_rate: float | None = None
+    tx_rate: float | None = None
 
 
 def normalize_mac(value) -> str:
@@ -39,6 +46,20 @@ def _first(item: dict, keys: tuple[str, ...], default: str = "") -> str:
         if value not in (None, ""):
             return str(value).strip()
     return default
+
+
+def _int_or_none(value):
+    try:
+        return int(float(value)) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _float_or_none(value):
+    try:
+        return round(float(value), 1) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _is_online(item: dict) -> bool:
@@ -72,7 +93,18 @@ class Adapter:
 class DemoAdapter(Adapter):
     def fetch(self) -> list[ClientInfo]:
         return [
-            ClientInfo(mac=item["mac"], ip=item["ip"], hostname=item["hostname"])
+            ClientInfo(
+                mac=item["mac"],
+                ip=item["ip"],
+                hostname=item["hostname"],
+                connection=item.get("connection", ""),
+                band=item.get("band", ""),
+                ssid=item.get("ssid", ""),
+                channel=item.get("channel", ""),
+                signal=item.get("signal"),
+                rx_rate=item.get("rx_rate"),
+                tx_rate=item.get("tx_rate"),
+            )
             for item in demo.online_clients()
         ]
 
@@ -173,11 +205,20 @@ class TpLinkAdapter(Adapter):
                     continue
                 seen.add(mac)
                 hostname = urllib.parse.unquote(str(info.get("hostname") or "")).strip()
+                connection = ""
+                band = ""
+                if "wifi_mode" in info or str(info.get("type")) == "1":
+                    connection = "wifi"
+                    band = {"0": "2.4G", "1": "5G"}.get(str(info.get("wifi_mode")), "")
+                elif "type" in info:
+                    connection = "wired"
                 clients.append(
                     ClientInfo(
                         mac=mac,
                         ip=str(info.get("ip") or "").strip(),
                         hostname=hostname,
+                        connection=connection,
+                        band=band,
                     )
                 )
         return clients
@@ -305,25 +346,69 @@ class H3cAdapter(Adapter):
             )
         return clients
 
-    def _mobile_list(self, session_id: str) -> list[ClientInfo]:
-        raw = self._open(
-            "/mobile.asp",
-            cookie=f"USERLOGINIDFLAG={urllib.parse.quote(session_id, safe='')}",
-        )
-        return self.parse_mac_list(raw.decode("gb18030", errors="replace"))
+    @staticmethod
+    def parse_client_list(html: str) -> list[ClientInfo]:
+        """Parse the richer wireless client list (band/channel/rate/RSSI)."""
+        match = re.search(r"var\s+dhcpd_client_list\s*=\s*new\s+Array\((.*?)\);", html, re.S)
+        if not match:
+            raise AdapterError("H3C 客户端列表页面结构已变化")
+        clients: list[ClientInfo] = []
+        seen: set[str] = set()
+        for entry in re.findall(r'"([^"]*)"', match.group(1)):
+            parts = entry.split(";")
+            if len(parts) < 8:
+                continue
+            mac = normalize_mac(parts[1])
+            if not mac or mac in seen:
+                continue
+            seen.add(mac)
+            band_channel = parts[5].strip()
+            band, _, channel = band_channel.partition("-")
+            try:
+                signal = int(float(parts[6]))
+            except (TypeError, ValueError):
+                signal = None
+            try:
+                rate = float(parts[7])
+            except (TypeError, ValueError):
+                rate = None
+            clients.append(
+                ClientInfo(
+                    mac=mac,
+                    ip=parts[2].strip(),
+                    hostname=parts[3].strip(),
+                    connection="wifi",
+                    band=band.strip(),
+                    ssid=parts[4].strip(),
+                    channel=channel.strip(),
+                    signal=signal,
+                    rx_rate=rate,
+                    tx_rate=rate,
+                )
+            )
+        return clients
+
+    def _client_list(self, session_id: str) -> list[ClientInfo]:
+        cookie = f"USERLOGINIDFLAG={urllib.parse.quote(session_id, safe='')}"
+        try:
+            raw = self._open("/wlan_ap_client_list.asp?refresh=yes", cookie=cookie)
+            return self.parse_client_list(raw.decode("gb18030", errors="replace"))
+        except AdapterError:
+            raw = self._open("/mobile.asp", cookie=cookie)
+            return self.parse_mac_list(raw.decode("gb18030", errors="replace"))
 
     def fetch(self) -> list[ClientInfo]:
         key = (self.base, self.password)
         session_id = self._sessions.get(key)
         if session_id:
             try:
-                return self._mobile_list(session_id)
+                return self._client_list(session_id)
             except AdapterError:
                 self._sessions.pop(key, None)
         session_id = self._login()
         self._sessions[key] = session_id
         try:
-            return self._mobile_list(session_id)
+            return self._client_list(session_id)
         except AdapterError:
             self._sessions.pop(key, None)
             raise
@@ -441,6 +526,8 @@ class XiaomiAdapter(Adapter):
                 if str(online_value).lower() in ("0", "false", "offline", "no"):
                     continue
             seen.add(mac)
+            raw_type = str(item.get("type") or "").lower()
+            connection = "wifi" if raw_type in ("wifi", "wireless") else ("wired" if raw_type in ("line", "wired") else "")
             result.append(
                 ClientInfo(
                     mac=mac,
@@ -451,6 +538,7 @@ class XiaomiAdapter(Adapter):
                         or item.get("origin_name")
                         or ""
                     ).strip(),
+                    connection=connection,
                 )
             )
         return result
@@ -563,6 +651,12 @@ class AsusAdapter(Adapter):
             if online_value is None or str(online_value).lower() not in ("0", "false", "offline", "no"):
                 if mac not in seen:
                     seen.add(mac)
+                    is_wl = str(node.get("isWL", "")).lower()
+                    connection = "wifi" if is_wl == "1" else ("wired" if is_wl == "0" else "")
+                    try:
+                        signal = int(float(node.get("rssi"))) if node.get("rssi") is not None else None
+                    except (TypeError, ValueError):
+                        signal = None
                     result.append(
                         ClientInfo(
                             mac=mac,
@@ -574,6 +668,9 @@ class AsusAdapter(Adapter):
                                 or node.get("hostname")
                                 or ""
                             ).strip(),
+                            connection=connection,
+                            band=str(node.get("band") or "").strip(),
+                            signal=signal,
                         )
                     )
             return
@@ -680,11 +777,25 @@ class JsonAdapter(Adapter):
             if not _is_online(item):
                 continue
             seen.add(mac)
+            raw_connection = _first(item, ("connection", "link", "type", "connectionType")).lower()
+            if raw_connection in ("wifi", "wireless", "无线"):
+                connection = "wifi"
+            elif raw_connection in ("wired", "ethernet", "line", "有线"):
+                connection = "wired"
+            else:
+                connection = ""
             result.append(
                 ClientInfo(
                     mac=mac,
                     ip=_first(item, ("ip", "ipaddr", "ip_address", "address", "ipv4")),
                     hostname=_first(item, ("hostname", "name", "host", "nickname", "label")),
+                    connection=connection,
+                    band=_first(item, ("band", "frequency_band")),
+                    ssid=_first(item, ("ssid", "essid")),
+                    channel=_first(item, ("channel", "channel_width")),
+                    signal=_int_or_none(item.get("signal") or item.get("rssi")),
+                    rx_rate=_float_or_none(item.get("rx_rate") or item.get("rxRate")),
+                    tx_rate=_float_or_none(item.get("tx_rate") or item.get("txRate")),
                 )
             )
         return result
@@ -819,6 +930,16 @@ class OpenWrtAdapter(Adapter):
         result: list[ClientInfo] = []
         seen: set[str] = set()
         for device in devices:
+            radio: dict = {}
+            try:
+                info = self._post([sid, "iwinfo", "info", {"device": device}])
+                if isinstance(info, dict):
+                    radio = info
+            except AdapterError:
+                pass
+            band = _band_from_freq(radio.get("frequency") or radio.get("freq"))
+            channel = str(radio.get("channel") or "").strip()
+            ssid = str(radio.get("ssid") or "").strip()
             try:
                 assoc = self._post([sid, "iwinfo", "assoclist", {"device": device}])
             except AdapterError as exc:
@@ -840,14 +961,55 @@ class OpenWrtAdapter(Adapter):
                     continue
                 seen.add(mac)
                 info = meta.get(mac, {})
+                rx_rate = _rate_to_mbps((station.get("rx") or {}).get("rate"))
+                tx_rate = _rate_to_mbps((station.get("tx") or {}).get("rate"))
+                try:
+                    signal = int(station.get("signal")) if station.get("signal") is not None else None
+                except (TypeError, ValueError):
+                    signal = None
                 result.append(
                     ClientInfo(
                         mac=mac,
                         ip=info.get("ip", ""),
                         hostname=info.get("hostname", ""),
+                        connection="wifi",
+                        band=band,
+                        ssid=ssid,
+                        channel=channel,
+                        signal=signal,
+                        rx_rate=rx_rate,
+                        tx_rate=tx_rate,
                     )
                 )
         return result
+
+
+def _band_from_freq(freq) -> str:
+    try:
+        value = float(freq)
+    except (TypeError, ValueError):
+        return ""
+    if 2400 <= value < 2500:
+        return "2.4G"
+    if 4900 <= value < 5925:
+        return "5G"
+    if value >= 5925:
+        return "6G"
+    return ""
+
+
+def _rate_to_mbps(value) -> float | None:
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        return None
+    if rate <= 0:
+        return None
+    if rate > 1_000_000:
+        rate = rate / 1_000_000
+    elif rate > 10_000:
+        rate = rate / 1_000
+    return round(rate, 1)
 
 
 def _short_error(exc: Exception) -> str:

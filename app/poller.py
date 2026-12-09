@@ -160,19 +160,25 @@ class Poller:
                 ).fetchone()
                 if row:
                     client_id = int(row["id"])
+                    updates = ["last_seen = ?"]
+                    params: list = [now]
+                    for field, value in (
+                        ("ip", client.ip),
+                        ("hostname", client.hostname),
+                        ("connection_type", client.connection),
+                        ("band", client.band),
+                        ("ssid", client.ssid),
+                        ("channel", client.channel),
+                        ("signal", client.signal),
+                        ("rx_rate", client.rx_rate),
+                        ("tx_rate", client.tx_rate),
+                    ):
+                        if value not in (None, ""):
+                            updates.append(f"{field} = ?")
+                            params.append(value)
+                    params.append(client_id)
                     conn.execute(
-                        "UPDATE clients SET last_seen = ?, "
-                        "ip = CASE WHEN ? <> '' THEN ? ELSE ip END, "
-                        "hostname = CASE WHEN ? <> '' THEN ? ELSE hostname END "
-                        "WHERE id = ?",
-                        (
-                            now,
-                            client.ip,
-                            client.ip,
-                            client.hostname,
-                            client.hostname,
-                            client_id,
-                        ),
+                        f"UPDATE clients SET {', '.join(updates)} WHERE id = ?", params
                     )
                 else:
                     next_order = conn.execute(
@@ -180,14 +186,22 @@ class Poller:
                         (router["id"],),
                     ).fetchone()[0]
                     cur = conn.execute(
-                        "INSERT INTO clients (router_id, mac, ip, hostname, sort_order, first_seen, last_seen) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO clients (router_id, mac, ip, hostname, sort_order, "
+                        "connection_type, band, ssid, channel, signal, rx_rate, tx_rate, "
+                        "first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             router["id"],
                             client.mac,
                             client.ip,
                             client.hostname,
                             next_order,
+                            client.connection,
+                            client.band,
+                            client.ssid,
+                            client.channel,
+                            client.signal,
+                            client.rx_rate,
+                            client.tx_rate,
                             now,
                             now,
                         ),

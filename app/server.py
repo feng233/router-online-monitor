@@ -25,6 +25,7 @@ log = logging.getLogger("router-monitor")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_BODY = 2 * 1024 * 1024
+MAX_RESTORE = 100 * 1024 * 1024
 KINDS = {"demo", "openwrt", "tplink", "h3c", "xiaomi", "asus", "json"}
 NAME_LIMIT = 80
 
@@ -34,6 +35,31 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def _available_dates(conn) -> list[str]:
+    row = conn.execute(
+        "SELECT MIN(start_ts) AS first_ts, MAX(COALESCE(end_ts, last_ts)) AS last_ts FROM sessions"
+    ).fetchone()
+    if not row or row["first_ts"] is None:
+        return [timeutil.today_str()]
+    first_day = datetime.fromtimestamp(int(row["first_ts"]), tz=timeutil.TZ).date()
+    last_day = datetime.fromtimestamp(int(row["last_ts"]), tz=timeutil.TZ).date()
+    dates: list[str] = []
+    current = first_day
+    while current <= last_day:
+        start, end = timeutil.day_bounds(current)
+        exists = conn.execute(
+            "SELECT 1 FROM sessions WHERE start_ts < ? AND COALESCE(end_ts, last_ts) > ? LIMIT 1",
+            (end, start),
+        ).fetchone()
+        if exists:
+            dates.append(current.isoformat())
+        current += timedelta(days=1)
+    today = timeutil.today_str()
+    if today not in dates:
+        dates.append(today)
+    return dates
 
 
 def build_day(date_str: str | None) -> dict:
@@ -73,7 +99,9 @@ def build_day(date_str: str | None) -> dict:
 
         client_rows = conn.execute(
             "SELECT c.id AS client_id, c.router_id, c.mac, c.ip, c.hostname, c.custom_name, "
-            "c.hidden, c.sort_order, c.first_seen, c.last_seen, r.name AS router_name, r.kind AS router_kind, "
+            "c.hidden, c.sort_order, c.connection_type, c.band, c.ssid, c.channel, "
+            "c.signal, c.rx_rate, c.tx_rate, c.first_seen, c.last_seen, "
+            "r.name AS router_name, r.kind AS router_kind, "
             "r.interval_sec, s.start_ts, s.end_ts, s.last_ts, s.open "
             "FROM sessions s "
             "JOIN clients c ON c.id = s.client_id "
@@ -86,6 +114,16 @@ def build_day(date_str: str | None) -> dict:
             "SELECT router_id, COUNT(*) AS n FROM clients GROUP BY router_id"
         ).fetchall()
         count_map = {int(r["router_id"]): int(r["n"]) for r in counts}
+        known_rows = []
+        if requested == today:
+            known_rows = conn.execute(
+                "SELECT c.id AS client_id, c.router_id, c.mac, c.ip, c.hostname, c.custom_name, "
+                "c.hidden, c.sort_order, c.connection_type, c.band, c.ssid, c.channel, "
+                "c.signal, c.rx_rate, c.tx_rate, c.first_seen, c.last_seen, "
+                "r.name AS router_name, r.kind AS router_kind, r.interval_sec "
+                "FROM clients c JOIN routers r ON r.id = c.router_id ORDER BY c.id"
+            ).fetchall()
+        available_dates = _available_dates(conn)
     finally:
         conn.close()
 
@@ -94,6 +132,39 @@ def build_day(date_str: str | None) -> dict:
         info["clientCount"] = count_map.get(info["id"], 0)
 
     clients: dict[int, dict] = {}
+
+    def make_client(row) -> dict:
+        custom_name = (row["custom_name"] or "").strip()
+        hostname = (row["hostname"] or "").strip()
+        mac = row["mac"] or ""
+        display = custom_name or hostname or f"未知设备 · {mac[-5:].replace(':', '')}"
+        return {
+            "id": int(row["client_id"]),
+            "routerId": int(row["router_id"]),
+            "routerName": row["router_name"],
+            "routerKind": row["router_kind"],
+            "mac": mac,
+            "ip": row["ip"] or "",
+            "hostname": hostname,
+            "customName": custom_name,
+            "displayName": display,
+            "hidden": bool(row["hidden"]),
+            "sortOrder": int(row["sort_order"] or 0),
+            "connectionType": row["connection_type"] or "",
+            "band": row["band"] or "",
+            "ssid": row["ssid"] or "",
+            "channel": row["channel"] or "",
+            "signal": row["signal"],
+            "rxRate": row["rx_rate"],
+            "txRate": row["tx_rate"],
+            "online": False,
+            "lastSeen": int(row["last_seen"]),
+            "firstSeen": int(row["first_seen"]),
+            "totalSec": 0,
+            "_segments": [],
+            "_threshold": max(90, float(row["interval_sec"] or 30) * 2.5),
+        }
+
     for row in client_rows:
         client_id = int(row["client_id"])
         start = max(int(row["start_ts"]), day_start)
@@ -104,30 +175,14 @@ def build_day(date_str: str | None) -> dict:
         if end - start < 1:
             continue
         if client_id not in clients:
-            custom_name = (row["custom_name"] or "").strip()
-            hostname = (row["hostname"] or "").strip()
-            mac = row["mac"] or ""
-            display = custom_name or hostname or f"未知设备 · {mac[-5:].replace(':', '')}"
-            clients[client_id] = {
-                "id": client_id,
-                "routerId": int(row["router_id"]),
-                "routerName": row["router_name"],
-                "routerKind": row["router_kind"],
-                "mac": mac,
-                "ip": row["ip"] or "",
-                "hostname": hostname,
-                "customName": custom_name,
-                "displayName": display,
-                "hidden": bool(row["hidden"]),
-                "sortOrder": int(row["sort_order"] or 0),
-                "online": False,
-                "lastSeen": int(row["last_seen"]),
-                "firstSeen": int(row["first_seen"]),
-                "totalSec": 0,
-                "_segments": [],
-                "_threshold": max(90, float(row["interval_sec"] or 30) * 2.5),
-            }
+            clients[client_id] = make_client(row)
         clients[client_id]["_segments"].append([start, end])
+
+    if requested == today:
+        for row in known_rows:
+            client_id = int(row["client_id"])
+            if client_id not in clients:
+                clients[client_id] = make_client(row)
 
     result_clients = []
     for client in clients.values():
@@ -175,6 +230,7 @@ def build_day(date_str: str | None) -> dict:
         "ticks": timeutil.day_ticks(day),
         "routers": routers,
         "clients": result_clients,
+        "availableDates": available_dates,
         "summary": summary,
         "version": __version__,
     }
@@ -269,6 +325,13 @@ def build_client_detail(client_id: int, date_str: str | None, days: int = 7) -> 
             "displayName": display,
             "hidden": bool(row["hidden"]),
             "sortOrder": int(row["sort_order"] or 0),
+            "connectionType": row["connection_type"] or "",
+            "band": row["band"] or "",
+            "ssid": row["ssid"] or "",
+            "channel": row["channel"] or "",
+            "signal": row["signal"],
+            "rxRate": row["rx_rate"],
+            "txRate": row["tx_rate"],
             "firstSeen": int(row["first_seen"]),
             "lastSeen": int(row["last_seen"]),
             "online": online,
@@ -634,6 +697,28 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if method == "GET" and path == "/api/backup":
+            payload = db.backup_bytes()
+            filename = f"router-monitor-{timeutil.today_str().replace('-', '')}.db"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if method == "POST" and path == "/api/restore":
+            payload = self._read_raw(MAX_RESTORE)
+            try:
+                counts = db.restore_from_bytes(payload)
+            except ValueError as exc:
+                raise ApiError(400, str(exc))
+            except Exception:
+                log.exception("database restore failed")
+                raise ApiError(500, "数据库恢复失败，原数据未变更")
+            self._send_json(200, {"ok": True, "counts": counts})
+            return
         if method == "POST" and path == "/api/routers":
             body = self._read_json()
             self._send_json(201, {"router": create_router(body)})
@@ -695,6 +780,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ApiError(400, "请求体应为 JSON 对象")
         return payload
+
+    def _read_raw(self, limit: int) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            raise ApiError(400, "请求长度不正确")
+        if length <= 0:
+            raise ApiError(400, "请求体为空")
+        if length > limit:
+            raise ApiError(413, "文件过大")
+        return self.rfile.read(length)
 
     def _static(self, path: str) -> None:
         if path in ("/", "/index.html"):

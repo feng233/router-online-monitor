@@ -10,6 +10,7 @@
     sortMode: 'stable',
     search: '',
     data: null,
+    availableDates: new Set(),
     requestSeq: 0,
     calMonth: null,
     timer: null,
@@ -88,10 +89,12 @@
     return { year, month, day, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
   }
 
-  function shiftDate(dateStr, delta) {
-    const { year, month, day } = dateParts(dateStr);
-    const dt = new Date(Date.UTC(year, month - 1, day + delta));
-    return dt.toISOString().slice(0, 10);
+  function adjacentAvailable(dateStr, direction) {
+    const values = [...state.availableDates].sort();
+    if (direction < 0) {
+      return values.filter((value) => value < dateStr).pop() || null;
+    }
+    return values.find((value) => value > dateStr) || null;
   }
 
   function hashHue(mac) {
@@ -103,6 +106,42 @@
   function initials(name) {
     const chars = Array.from(String(name || '?').trim());
     return chars.length ? chars[0].toUpperCase() : '?';
+  }
+
+  function connectionLabel(client) {
+    if (client.connectionType === 'wired') return '有线';
+    if (client.connectionType === 'wifi') return client.band ? `WiFi ${client.band}` : 'WiFi';
+    return '';
+  }
+
+  function connectionClass(client) {
+    if (client.connectionType === 'wired') return 'wired';
+    if (client.connectionType === 'wifi') return 'wifi';
+    return 'unknown';
+  }
+
+  function connectionTypeLabel(client) {
+    if (client.connectionType === 'wired') return '有线';
+    if (client.connectionType === 'wifi') return 'WiFi';
+    return '未知';
+  }
+
+  function signalLabel(value) {
+    if (value === null || value === undefined || value === '') return '—';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '—';
+    return number > 0 ? `${number}%` : `${number} dBm`;
+  }
+
+  function rateLabel(client) {
+    const rx = Number(client.rxRate);
+    const tx = Number(client.txRate);
+    const hasRx = Number.isFinite(rx) && rx > 0;
+    const hasTx = Number.isFinite(tx) && tx > 0;
+    if (hasRx && hasTx && rx !== tx) return `${rx} / ${tx} Mbps`;
+    if (hasRx) return `${rx} Mbps`;
+    if (hasTx) return `${tx} Mbps`;
+    return '—';
   }
 
   function pctFor(ts, data = state.data) {
@@ -191,6 +230,7 @@
       state.data = data;
       state.date = data.date;
       state.today = data.today;
+      state.availableDates = new Set(data.availableDates || [data.today]);
       if (state.routerId !== 'all' && !data.routers.some((r) => String(r.id) === String(state.routerId))) {
         state.routerId = 'all';
       }
@@ -280,7 +320,8 @@
     els.dateWeekday.textContent = data.date === data.today
       ? `${WEEKDAYS[weekday]} · 今天`
       : WEEKDAYS[weekday];
-    els.nextDay.disabled = data.date >= data.today;
+    els.prevDay.disabled = !adjacentAvailable(data.date, -1);
+    els.nextDay.disabled = !adjacentAvailable(data.date, 1);
     els.todayBtn.disabled = data.date === data.today;
     els.livePill.classList.toggle('is-history', data.date !== data.today);
     els.liveText.textContent = data.date === data.today ? '实时更新' : '历史记录';
@@ -323,11 +364,13 @@
     for (let day = 1; day <= totalDays; day += 1) {
       const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const classes = ['cal-day'];
+      const hasData = state.availableDates.has(dateStr) || dateStr === today;
+      if (hasData) classes.push('has-data');
       if (dateStr === state.date) classes.push('is-selected');
       if (dateStr === today) classes.push('is-today');
-      const disabled = dateStr > today;
+      const disabled = dateStr > today || !hasData;
       cells.push(
-        `<button class="${classes.join(' ')}" type="button" data-cal-date="${dateStr}" ${disabled ? 'disabled' : ''}>${day}</button>`,
+        `<button class="${classes.join(' ')}" type="button" data-cal-date="${dateStr}" ${disabled ? 'disabled' : ''} title="${esc(hasData ? '有记录' : '暂无记录')}">${day}</button>`,
       );
     }
     while (cells.length % 7 !== 0) cells.push('<span class="cal-blank"></span>');
@@ -335,7 +378,9 @@
     els.calGrid.innerHTML = cells.join('');
     const currentMonth = monthStart(today);
     els.calNext.disabled = state.calMonth >= currentMonth;
-    els.calHint.textContent = state.calMonth === currentMonth ? '今天及以前可查看' : '历史记录按自然日统计';
+    const historic = [...state.availableDates].filter((value) => value !== today).length;
+    els.calYesterday.disabled = !adjacentAvailable(today, -1);
+    els.calHint.textContent = historic ? '仅可选择有记录的日期' : '暂无历史记录，仅可查看今天';
   }
 
   function statCard({ accent, icon, label, value, unit, sub, error = false }) {
@@ -524,8 +569,9 @@
       : (isToday ? (live ? '<span class="badge online">在线</span>' : '<span class="badge offline">离线</span>') : '');
 
     const meta = [];
+    const link = connectionLabel(client);
+    if (link) meta.push(`<span class="link-pill ${connectionClass(client)}">${esc(link)}</span>`);
     if (client.ip) meta.push(`<span>${esc(client.ip)}</span>`);
-    meta.push(`<span class="router-tag">${esc(client.routerName)}</span>`);
     const metaHtml = meta.join('<span class="dot-sep">·</span>');
 
     const actionHidden = hidden ? I.eye : I.eyeOff;
@@ -682,6 +728,88 @@
     syncBodyLock();
   }
 
+  function openDataModal() {
+    els.modalRoot.innerHTML = `
+      <div class="modal-overlay" id="dataOverlay">
+        <div class="modal">
+          <div class="modal-head">
+            <div>
+              <h3>数据库备份与恢复</h3>
+              <p>迁移、备份或在设备间同步全部配置和监控记录</p>
+            </div>
+            <button class="modal-close" type="button" data-close aria-label="关闭">×</button>
+          </div>
+          <div class="modal-body">
+            <div class="data-card">
+              <div>
+                <h4>导出数据库</h4>
+                <p>下载完整 SQLite 数据库，包含路由器配置、管理密码、客户端和全部在线记录。</p>
+              </div>
+              <button class="btn primary small" type="button" id="backupBtn">下载 .db 文件</button>
+            </div>
+            <div class="data-card">
+              <div>
+                <h4>导入数据库</h4>
+                <p>会覆盖当前所有路由器、客户端和记录。导入前建议先导出一份备份。</p>
+              </div>
+              <button class="btn danger small" type="button" id="restoreBtn">选择文件并恢复</button>
+              <input type="file" id="restoreInput" accept=".db,.sqlite,.sqlite3,application/octet-stream" hidden>
+              <div class="data-status" id="restoreStatus"></div>
+            </div>
+            <p class="hint data-warning">数据库包含明文路由器密码。请勿把导出的 .db 文件上传到公共网盘或提交到 Git 仓库。</p>
+          </div>
+          <div class="modal-foot">
+            <span class="spacer"></span>
+            <button class="btn ghost" type="button" data-close>关闭</button>
+          </div>
+        </div>
+      </div>`;
+
+    const overlay = $('#dataOverlay', els.modalRoot);
+    $$('[data-close]', overlay).forEach((button) => button.addEventListener('click', closeModal));
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) closeModal();
+    });
+    $('#backupBtn', overlay).addEventListener('click', () => {
+      showToast('正在生成数据库备份…');
+      window.location.href = '/api/backup';
+    });
+
+    const fileInput = $('#restoreInput', overlay);
+    const status = $('#restoreStatus', overlay);
+    $('#restoreBtn', overlay).addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      const confirmed = await confirmDialog({
+        title: '恢复数据库',
+        message: `确定用 <b>${esc(file.name)}</b>（${(file.size / 1024 / 1024).toFixed(2)} MB）覆盖当前数据库吗？此操作无法撤销。`,
+        confirmText: '覆盖并恢复',
+      });
+      if (!confirmed) return;
+      status.className = 'data-status';
+      status.textContent = '正在导入数据库…';
+      try {
+        const response = await fetch('/api/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: await file.arrayBuffer(),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || `恢复失败（HTTP ${response.status}）`);
+        closeModal();
+        state.routerId = 'all';
+        showToast('数据库已恢复，正在重新加载');
+        await loadDay({ silent: true });
+      } catch (error) {
+        status.className = 'data-status is-error';
+        status.textContent = error.message;
+      }
+    });
+    syncBodyLock();
+  }
+
   async function openClientDetail(client) {
     els.modalRoot.innerHTML = `
       <div class="modal-overlay" id="detailOverlay">
@@ -741,6 +869,10 @@
           </div>
           <div class="modal-body">
             <div class="detail-grid">
+              <div class="detail-item"><span>连接方式</span><b>${esc(connectionTypeLabel(client))}</b></div>
+              <div class="detail-item"><span>频段 / 信道</span><b>${esc([client.band, client.channel ? `信道 ${client.channel}` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+              <div class="detail-item"><span>协商速率</span><b>${esc(rateLabel(client))}</b></div>
+              <div class="detail-item"><span>信号</span><b>${esc(signalLabel(client.signal))}</b></div>
               <div class="detail-item"><span>IP 地址</span><b>${esc(client.ip || '—')}</b></div>
               <div class="detail-item"><span>MAC 地址</span><b class="mono">${esc(client.mac)}</b></div>
               <div class="detail-item"><span>首次发现</span><b>${esc(fmtDateTime(client.firstSeen))}</b></div>
@@ -1208,6 +1340,7 @@
   // ---------- events ----------
   function bindEvents() {
     els.addRouterBtn.addEventListener('click', () => openRouterModal());
+    els.dataBtn.addEventListener('click', openDataModal);
     els.exportBtn.addEventListener('click', () => {
       if (!state.date) return;
       window.location.href = `/api/export.csv?date=${encodeURIComponent(state.date)}`;
@@ -1215,13 +1348,14 @@
     els.prevDay.addEventListener('click', () => {
       if (!state.date) return;
       closeDatePopover();
-      loadDay({ date: shiftDate(state.date, -1), silent: true });
+      const previous = adjacentAvailable(state.date, -1);
+      if (previous) loadDay({ date: previous, silent: true });
     });
     els.nextDay.addEventListener('click', () => {
       if (!state.date) return;
       closeDatePopover();
-      const next = shiftDate(state.date, 1);
-      if (next <= state.today) loadDay({ date: next, silent: true });
+      const next = adjacentAvailable(state.date, 1);
+      if (next) loadDay({ date: next, silent: true });
     });
     els.todayBtn.addEventListener('click', () => {
       closeDatePopover();
@@ -1255,7 +1389,8 @@
     });
     els.calYesterday.addEventListener('click', () => {
       closeDatePopover();
-      loadDay({ date: shiftDate(state.today, -1), silent: true });
+      const previous = adjacentAvailable(state.today, -1);
+      if (previous) loadDay({ date: previous, silent: true });
     });
 
     els.showHidden.addEventListener('change', () => {
@@ -1432,6 +1567,7 @@
     els.searchInput = $('#searchInput');
     els.addRouterBtn = $('#addRouterBtn');
     els.exportBtn = $('#exportBtn');
+    els.dataBtn = $('#dataBtn');
     els.livePill = $('#livePill');
     els.liveText = $('#liveText');
     els.legendRange = $('#legendRange');
