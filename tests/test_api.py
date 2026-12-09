@@ -33,7 +33,9 @@ class StubJsonHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         payload = {
             "clients": [
-                {"mac": "AA:BB:CC:DD:EE:01", "ip": "10.0.0.2", "hostname": "JSON 设备 A", "online": True},
+                {"mac": "AA:BB:CC:DD:EE:01", "ip": "10.0.0.2", "hostname": "JSON 设备 A", "online": True,
+                 "connection": "wifi", "band": "5G", "ssid": "Test-5G", "channel": "36",
+                 "signal": -55, "rx_rate": 866, "tx_rate": 700},
                 {"mac": "AA:BB:CC:DD:EE:02", "ip": "10.0.0.3", "hostname": "JSON 设备 B", "online": False},
                 {"mac": "AA:BB:CC:DD:EE:03", "ip": "10.0.0.4", "hostname": "JSON 设备 C", "online": True},
             ]
@@ -277,6 +279,10 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn("AA:BB:CC:DD:EE:02", macs)
         device = next(client for client in day["clients"] if client["mac"] == "AA:BB:CC:DD:EE:01")
         self.assertEqual(device["displayName"], "JSON 设备 A")
+        self.assertEqual(device["connectionType"], "wifi")
+        self.assertEqual(device["band"], "5G")
+        self.assertEqual(device["channel"], "36")
+        self.assertEqual(device["rxRate"], 866)
         self.assertGreater(device["totalSec"], 0)
 
         status, tested = self.request(

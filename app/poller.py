@@ -101,9 +101,8 @@ class Poller:
             for client in clients:
                 mac = adapters.normalize_mac(client.mac)
                 if mac:
-                    deduped[mac] = adapters.ClientInfo(
-                        mac=mac, ip=client.ip, hostname=client.hostname
-                    )
+                    client.mac = mac
+                    deduped[mac] = client
             values = list(deduped.values())
             self._store(router, values)
             elapsed = int((time.time() - started) * 1000)
