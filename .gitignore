@@ -8,3 +8,4 @@ data/
 testdata-*/
 *.log
 .gh-config/
+.deploy-key*
