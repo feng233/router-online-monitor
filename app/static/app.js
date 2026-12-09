@@ -13,6 +13,7 @@
     availableDates: new Set(),
     requestSeq: 0,
     calMonth: null,
+    dragId: null,
     timer: null,
   };
 
@@ -29,6 +30,9 @@
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>',
     empty: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><path d="M7 16.7h.01M10.5 16.7h4"/><path d="M12 13.5V10"/><path d="M8.6 7.2a5 5 0 0 1 6.8 0"/><path d="M6 4.4a8.6 8.6 0 0 1 12 0"/></svg>',
+    grip: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>',
+    wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3.5 9.5a13 13 0 0 1 17 0"/><path d="M6.8 13a8.2 8.2 0 0 1 10.4 0"/><path d="M10 16.4a3.4 3.4 0 0 1 4 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></svg>',
+    wired: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v6M16 3v6"/><path d="M6 9h12v3a6 6 0 0 1-12 0Z"/><path d="M12 18v3"/></svg>',
   };
 
   const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -569,15 +573,19 @@
       : (isToday ? (live ? '<span class="badge online">在线</span>' : '<span class="badge offline">离线</span>') : '');
 
     const meta = [];
-    const link = connectionLabel(client);
-    if (link) meta.push(`<span class="link-pill ${connectionClass(client)}">${esc(link)}</span>`);
     if (client.ip) meta.push(`<span>${esc(client.ip)}</span>`);
     const metaHtml = meta.join('<span class="dot-sep">·</span>');
+    const link = connectionLabel(client);
+    const linkIcon = client.connectionType === 'wired' ? I.wired : (client.connectionType === 'wifi' ? I.wifi : '');
 
     const actionHidden = hidden ? I.eye : I.eyeOff;
     return `
-      <article class="client-row ${hidden ? 'is-hidden' : ''}" data-client-id="${client.id}">
+      <article class="client-row ${hidden ? 'is-hidden' : ''}" data-client-id="${client.id}" data-router-id="${client.routerId}">
         <div class="client-info">
+          <button class="drag-handle ${state.sortMode === 'stable' ? '' : 'is-disabled'}" type="button"
+            draggable="${state.sortMode === 'stable'}" data-drag-handle data-id="${client.id}"
+            title="${state.sortMode === 'stable' ? '拖拽调整顺序' : '切换到稳定顺序后可拖拽'}"
+            aria-label="拖拽排序 ${esc(client.displayName)}">${I.grip}</button>
           <div class="avatar" style="--hue:${hashHue(client.mac)}">${esc(initials(client.displayName))}</div>
           <div class="client-main">
             <div class="name-line">
@@ -588,7 +596,10 @@
           </div>
           <div class="row-end">
             <div class="duration" title="当日在线 ${esc(fmtDuration(client.totalSec))}">
-              <b>${esc(fmtDuration(client.totalSec))}</b>
+              <span class="duration-line">
+                ${linkIcon ? `<span class="duration-link ${connectionClass(client)}" title="${esc(link)}">${linkIcon}</span>` : ''}
+                <b>${esc(fmtDuration(client.totalSec))}</b>
+              </span>
               <span>当日在线</span>
             </div>
             <div class="row-actions">
@@ -1445,6 +1456,98 @@
       else if (button.dataset.action === 'toggle-hide') toggleHidden(client, !client.hidden);
       else if (button.dataset.action === 'details') openClientDetail(client);
     });
+
+    const clearDropTargets = () => {
+      state.dragId = null;
+      $$('.client-row.dragging, .client-row.drop-target', els.clientRows).forEach((row) => {
+        row.classList.remove('dragging', 'drop-target');
+      });
+    };
+
+    els.clientRows.addEventListener('dragstart', (event) => {
+      const handle = event.target.closest('[data-drag-handle]');
+      if (!handle) {
+        event.preventDefault();
+        return;
+      }
+      if (state.sortMode !== 'stable') {
+        event.preventDefault();
+        showToast('请切换到「稳定顺序」后再拖拽', { error: true });
+        return;
+      }
+      const id = Number(handle.dataset.id);
+      const row = handle.closest('.client-row');
+      state.dragId = id;
+      row?.classList.add('dragging');
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(id));
+    });
+
+    els.clientRows.addEventListener('dragover', (event) => {
+      if (!state.dragId) return;
+      const row = event.target.closest('.client-row');
+      if (!row) return;
+      const dragged = state.data?.clients.find((c) => c.id === state.dragId);
+      const target = state.data?.clients.find((c) => c.id === Number(row.dataset.clientId));
+      if (!dragged || !target || target.id === dragged.id) return;
+      if (target.routerId !== dragged.routerId) return;
+      if (target.hidden !== dragged.hidden) return;
+      if (state.data.date === state.data.today && target.online !== dragged.online) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      $$('.client-row.drop-target', els.clientRows).forEach((item) => item.classList.remove('drop-target'));
+      row.classList.add('drop-target');
+    });
+
+    els.clientRows.addEventListener('drop', async (event) => {
+      if (!state.dragId) return;
+      event.preventDefault();
+      const row = event.target.closest('.client-row');
+      const dragged = state.data?.clients.find((c) => c.id === state.dragId);
+      const target = state.data?.clients.find((c) => c.id === Number(row?.dataset.clientId));
+      if (!dragged || !target || target.id === dragged.id) {
+        clearDropTargets();
+        return;
+      }
+      if (target.routerId !== dragged.routerId || target.hidden !== dragged.hidden) {
+        clearDropTargets();
+        return;
+      }
+      if (state.data.date === state.data.today && target.online !== dragged.online) {
+        clearDropTargets();
+        return;
+      }
+      const ordered = sortClients(
+        state.data.clients.filter((client) => client.routerId === dragged.routerId),
+        state.data.date === state.data.today,
+      );
+      const fromIndex = ordered.findIndex((client) => client.id === dragged.id);
+      if (fromIndex < 0) {
+        clearDropTargets();
+        return;
+      }
+      ordered.splice(fromIndex, 1);
+      let targetIndex = ordered.findIndex((client) => client.id === target.id);
+      if (targetIndex < 0) targetIndex = ordered.length;
+      const rect = row.getBoundingClientRect();
+      if (event.clientY > rect.top + rect.height / 2) targetIndex += 1;
+      ordered.splice(targetIndex, 0, dragged);
+      ordered.forEach((client, index) => { client.sortOrder = index + 1; });
+      clearDropTargets();
+      render();
+      try {
+        await api(`/api/routers/${dragged.routerId}/order`, {
+          method: 'PATCH',
+          body: { ids: ordered.map((client) => client.id) },
+        });
+        showToast('设备顺序已保存');
+      } catch (error) {
+        showToast(error.message, { error: true });
+        await loadDay({ silent: true });
+      }
+    });
+
+    els.clientRows.addEventListener('dragend', clearDropTargets);
 
     els.emptyState.addEventListener('click', (event) => {
       const button = event.target.closest('[data-empty-action]');

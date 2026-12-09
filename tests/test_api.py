@@ -144,6 +144,28 @@ class ApiTest(unittest.TestCase):
         flags = [client["online"] for client in payload["clients"]]
         self.assertEqual(flags, sorted(flags, reverse=True))
 
+    def test_03b_reorder_clients(self):
+        _, day = self.request("GET", "/api/day")
+        router_id = day["routers"][0]["id"]
+        ids = [client["id"] for client in day["clients"]]
+        reversed_ids = list(reversed(ids))
+        status, result = self.request(
+            "PATCH", f"/api/routers/{router_id}/order", {"ids": reversed_ids}
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["count"], len(ids))
+        _, reordered = self.request("GET", "/api/day")
+        self.assertEqual(
+            sorted(client["sortOrder"] for client in reordered["clients"]),
+            list(range(1, len(ids) + 1)),
+        )
+
+        status, _ = self.request(
+            "PATCH", f"/api/routers/{router_id}/order", {"ids": ids[:-1]}
+        )
+        self.assertEqual(status, 400)
+        self.request("PATCH", f"/api/routers/{router_id}/order", {"ids": ids})
+
     def test_05_client_detail(self):
         _, day = self.request("GET", "/api/day")
         target = next(client for client in day["clients"] if client["displayName"] == "门口摄像头")

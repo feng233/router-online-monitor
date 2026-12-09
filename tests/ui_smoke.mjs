@@ -50,7 +50,8 @@ check('axis ticks rendered', document.querySelectorAll('.axis-tick').length === 
 check('timeline segments rendered', document.querySelectorAll('.seg').length > 0, `segments=${document.querySelectorAll('.seg').length}`);
 check('online badges rendered', document.querySelectorAll('.badge.online').length >= 2);
 check('avatar rendered', document.querySelectorAll('.avatar').length === 7);
-check('connection pills rendered', document.querySelectorAll('.link-pill').length === 7);
+check('connection icons rendered', document.querySelectorAll('.duration-link').length === 7);
+check('drag handles rendered', document.querySelectorAll('.drag-handle').length === 7);
 check('total duration shown', /小时|分钟/.test(text('.duration b')));
 check('date label rendered', /\d{4}年\d{1,2}月\d{1,2}日/.test(text('#dateLabel')), text('#dateLabel'));
 const initialDateLabel = text('#dateLabel');

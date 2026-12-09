@@ -541,6 +541,31 @@ def test_router(body: dict) -> dict:
     }
 
 
+def reorder_router_clients(router_id: int, ids: list) -> int:
+    if not isinstance(ids, list) or not all(isinstance(value, int) for value in ids):
+        raise ApiError(400, "排序列表格式不正确")
+    conn = db.connect()
+    try:
+        if not conn.execute("SELECT 1 FROM routers WHERE id = ?", (router_id,)).fetchone():
+            raise ApiError(404, "路由器不存在")
+        existing = {
+            int(row["id"])
+            for row in conn.execute("SELECT id FROM clients WHERE router_id = ?", (router_id,))
+        }
+        if len(ids) != len(existing) or set(ids) != existing:
+            raise ApiError(400, "排序列表必须包含该路由器的全部客户端")
+        conn.execute("BEGIN IMMEDIATE")
+        for index, client_id in enumerate(ids):
+            conn.execute(
+                "UPDATE clients SET sort_order = ? WHERE id = ? AND router_id = ?",
+                (index + 1, client_id, router_id),
+            )
+        conn.commit()
+        return len(ids)
+    finally:
+        conn.close()
+
+
 def update_client(client_id: int, body: dict) -> dict:
     conn = db.connect()
     try:
@@ -745,6 +770,12 @@ class Handler(BaseHTTPRequestHandler):
             if result.get("busy"):
                 raise ApiError(409, result.get("error", "正在采集中"))
             self._send_json(200, result)
+            return
+        order_match = re.fullmatch(r"/api/routers/(\d+)/order", path)
+        if order_match and method == "PATCH":
+            body = self._read_json()
+            count = reorder_router_clients(int(order_match.group(1)), body.get("ids"))
+            self._send_json(200, {"ok": True, "count": count})
             return
         client_match = re.fullmatch(r"/api/clients/(\d+)", path)
         if client_match and method == "GET":
